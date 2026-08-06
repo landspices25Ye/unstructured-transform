@@ -6,6 +6,11 @@ import {
   partitionFile,
   UnstructuredApiError,
 } from "@/lib/unstructured";
+import {
+  processWithMistralOcr,
+  mistralOcrToMarkdown,
+  MistralApiError,
+} from "@/lib/mistral";
 import { eq } from "drizzle-orm";
 
 function eqId(id: number) {
@@ -61,13 +66,26 @@ export async function POST(request: Request) {
           .map((l) => l.trim())
           .filter(Boolean)
       : undefined;
+    
+    // NEW: Provider selection (unstructured or mistral)
+    const provider = formData.get("provider")?.toString().trim() || "unstructured";
 
     let buffer: Buffer;
     let filename: string;
     let mimeType: string | undefined;
     let sourceType: "upload" | "url";
 
+    // Max file size: 4MB for Vercel serverless
+    const MAX_FILE_SIZE = 4 * 1024 * 1024;
+
     if (file instanceof File && file.size > 0) {
+      if (file.size > MAX_FILE_SIZE) {
+        const sizeMB = (file.size / (1024 * 1024)).toFixed(1);
+        return Response.json(
+          { error: `حجم الملف كبير جداً (${sizeMB} ميجابايت). الحد الأقصى هو 4 ميجابايت.` },
+          { status: 413 },
+        );
+      }
       sourceType = "upload";
       filename = file.name || "document";
       mimeType = file.type || undefined;
@@ -95,6 +113,17 @@ export async function POST(request: Request) {
           { status: 400 },
         );
       }
+      
+      // Check content-length header before downloading
+      const contentLength = res.headers.get("content-length");
+      if (contentLength && parseInt(contentLength, 10) > MAX_FILE_SIZE) {
+        const sizeMB = (parseInt(contentLength, 10) / (1024 * 1024)).toFixed(1);
+        return Response.json(
+          { error: `حجم الملف كبير جداً (${sizeMB} ميجابايت). الحد الأقصى هو 4 ميجابايت.` },
+          { status: 413 },
+        );
+      }
+      
       const disposition = res.headers.get("content-disposition");
       const dispositionMatch = disposition?.match(
         /filename\*?=(?:UTF-8''|")?([^";]+)/i,
@@ -104,6 +133,15 @@ export async function POST(request: Request) {
         : filenameFromUrl(sourceUrl);
       mimeType = res.headers.get("content-type") || undefined;
       buffer = Buffer.from(await res.arrayBuffer());
+      
+      // Double check after download (some servers don't send content-length)
+      if (buffer.byteLength > MAX_FILE_SIZE) {
+        const sizeMB = (buffer.byteLength / (1024 * 1024)).toFixed(1);
+        return Response.json(
+          { error: `حجم الملف كبير جداً (${sizeMB} ميجابايت). الحد الأقصى هو 4 ميجابايت.` },
+          { status: 413 },
+        );
+      }
     } else {
       return Response.json(
         { error: "الرجاء رفع ملف أو إدخال رابط ملف صالح." },
@@ -125,38 +163,66 @@ export async function POST(request: Request) {
         sourceName: filename,
         sourceUrl: sourceType === "url" ? sourceUrl : null,
         status: "processing",
-        strategy,
-        chunkingStrategy: chunkingStrategy || null,
+        strategy: provider === "mistral" ? "mistral-ocr" : strategy,
+        chunkingStrategy: provider === "mistral" ? null : (chunkingStrategy || null),
         fileSizeBytes: buffer.byteLength,
       })
       .returning({ id: extractions.id });
 
     try {
-      const elements = await partitionFile(buffer, filename, mimeType, {
-        apiKey,
-        apiUrl,
-        strategy,
-        chunkingStrategy,
-        languages,
-      });
+      let markdown: string;
+      let elementCount: number;
+      let pageCount: number | null;
+      let rawElements: unknown;
 
-      const pageCount = extractPageCount(elements);
-      const markdown = elementsToMarkdown(elements, {
-        sourceName: filename,
-        sourceUrl: sourceType === "url" ? sourceUrl || undefined : undefined,
-        extractedAt: new Date().toISOString(),
-        elementCount: elements.length,
-        pageCount,
-      });
+      if (provider === "mistral") {
+        // Use Mistral OCR
+        const ocrResponse = await processWithMistralOcr(buffer, filename, mimeType, {
+          apiKey,
+          includeImageBase64: false,
+          tableFormat: "markdown",
+        });
+
+        pageCount = ocrResponse.pages.length;
+        elementCount = ocrResponse.pages.length;
+        rawElements = ocrResponse;
+
+        markdown = mistralOcrToMarkdown(ocrResponse, {
+          sourceName: filename,
+          sourceUrl: sourceType === "url" ? sourceUrl || undefined : undefined,
+          extractedAt: new Date().toISOString(),
+        });
+      } else {
+        // Use Unstructured API (default)
+        const elements = await partitionFile(buffer, filename, mimeType, {
+          apiKey,
+          apiUrl,
+          strategy,
+          chunkingStrategy,
+          languages,
+        });
+
+        pageCount = extractPageCount(elements);
+        elementCount = elements.length;
+        rawElements = elements;
+
+        markdown = elementsToMarkdown(elements, {
+          sourceName: filename,
+          sourceUrl: sourceType === "url" ? sourceUrl || undefined : undefined,
+          extractedAt: new Date().toISOString(),
+          elementCount: elements.length,
+          pageCount,
+        });
+      }
 
       const [updated] = await db
         .update(extractions)
         .set({
           status: "success",
           markdown,
-          elementCount: elements.length,
+          elementCount,
           pageCount,
-          rawElements: elements,
+          rawElements,
         })
         .where(eqId(pendingRow.id))
         .returning();
@@ -164,7 +230,7 @@ export async function POST(request: Request) {
       return Response.json({ item: updated });
     } catch (err) {
       const message =
-        err instanceof UnstructuredApiError
+        err instanceof UnstructuredApiError || err instanceof MistralApiError
           ? `${err.message}${err.details ? ` — ${truncate(err.details, 500)}` : ""}`
           : err instanceof Error
             ? err.message

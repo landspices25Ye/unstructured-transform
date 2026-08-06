@@ -106,12 +106,18 @@ export default function ExtractorApp({
   const [dragActive, setDragActive] = useState(false);
   const [copied, setCopied] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  // NEW: Provider selection
+  const [provider, setProvider] = useState<"unstructured" | "mistral">("unstructured");
 
   useEffect(() => {
     const savedKey = localStorage.getItem("unstructured_api_key");
     const savedUrl = localStorage.getItem("unstructured_api_url");
+    const savedProvider = localStorage.getItem("extraction_provider");
     if (savedKey) setApiKey(savedKey);
     if (savedUrl) setApiUrl(savedUrl);
+    if (savedProvider === "mistral" || savedProvider === "unstructured") {
+      setProvider(savedProvider);
+    }
   }, []);
 
   useEffect(() => {
@@ -123,6 +129,10 @@ export default function ExtractorApp({
     if (apiUrl) localStorage.setItem("unstructured_api_url", apiUrl);
     else localStorage.removeItem("unstructured_api_url");
   }, [apiUrl]);
+
+  useEffect(() => {
+    localStorage.setItem("extraction_provider", provider);
+  }, [provider]);
 
   async function safeJson(res: Response) {
     const text = await res.text();
@@ -161,12 +171,20 @@ export default function ExtractorApp({
     }
   }
 
+  // Max file size: 4MB (Vercel serverless limit is 4.5MB, leaving margin for form data)
+  const MAX_FILE_SIZE = 4 * 1024 * 1024;
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
 
     if (mode === "upload" && !file) {
       setError("الرجاء اختيار ملف أولاً.");
+      return;
+    }
+    if (mode === "upload" && file && file.size > MAX_FILE_SIZE) {
+      const sizeMB = (file.size / (1024 * 1024)).toFixed(1);
+      setError(`حجم الملف كبير جداً (${sizeMB} ميجابايت). الحد الأقصى هو 4 ميجابايت.`);
       return;
     }
     if (mode === "url" && !url.trim()) {
@@ -182,7 +200,8 @@ export default function ExtractorApp({
       if (mode === "upload" && file) form.append("file", file);
       if (mode === "url") form.append("url", url.trim());
       if (apiKey) form.append("apiKey", apiKey);
-      if (apiUrl) form.append("apiUrl", apiUrl);
+      if (apiUrl && provider === "unstructured") form.append("apiUrl", apiUrl);
+      form.append("provider", provider);
       form.append("strategy", strategy);
       form.append("chunkingStrategy", chunkingStrategy);
       if (languages.trim()) form.append("languages", languages.trim());
@@ -288,40 +307,98 @@ export default function ExtractorApp({
       </header>
 
       {settingsOpen && (
-        <div className="grid grid-cols-1 gap-4 rounded-2xl border border-white/10 bg-slate-900/60 p-5 shadow-lg sm:grid-cols-2">
-          <div>
-            <label className="mb-1 block text-sm font-semibold text-slate-200">
-              مفتاح Unstructured API (unstructured-api-key)
+        <div className="rounded-2xl border border-white/10 bg-slate-900/60 p-5 shadow-lg">
+          {/* Provider Selection */}
+          <div className="mb-5">
+            <label className="mb-2 block text-sm font-semibold text-slate-200">
+              مزود خدمة الاستخراج
             </label>
-            <input
-              type="password"
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              placeholder="أدخل مفتاح الـ API الخاص بك"
-              className="w-full rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2.5 text-sm text-slate-100 outline-none ring-indigo-500 placeholder:text-slate-500 focus:ring-2"
-              dir="ltr"
-            />
-            <p className="mt-1 text-xs text-slate-400">
-              يُحفظ محليًا في متصفحك فقط. يمكنك أيضًا ضبط متغير البيئة{" "}
-              <code className="rounded bg-white/10 px-1">UNSTRUCTURED_API_KEY</code> على الخادم.
-            </p>
+            <div className="flex gap-3">
+              <button
+                type="button"
+                onClick={() => setProvider("unstructured")}
+                className={`flex-1 rounded-xl border px-4 py-3 text-sm font-semibold transition ${
+                  provider === "unstructured"
+                    ? "border-indigo-500 bg-indigo-500/20 text-indigo-300"
+                    : "border-white/10 bg-slate-950/40 text-slate-300 hover:border-white/20"
+                }`}
+              >
+                <span className="block text-lg mb-1">📄</span>
+                Unstructured API
+                <span className="block text-xs font-normal text-slate-400 mt-1">
+                  دعم 60+ صيغة • تقسيم ذكي
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setProvider("mistral")}
+                className={`flex-1 rounded-xl border px-4 py-3 text-sm font-semibold transition ${
+                  provider === "mistral"
+                    ? "border-orange-500 bg-orange-500/20 text-orange-300"
+                    : "border-white/10 bg-slate-950/40 text-slate-300 hover:border-white/20"
+                }`}
+              >
+                <span className="block text-lg mb-1">🔥</span>
+                Mistral OCR
+                <span className="block text-xs font-normal text-slate-400 mt-1">
+                  OCR متقدم • 40+ لغة
+                </span>
+              </button>
+            </div>
           </div>
-          <div>
-            <label className="mb-1 block text-sm font-semibold text-slate-200">
-              رابط API (اختياري)
-            </label>
-            <input
-              type="text"
-              value={apiUrl}
-              onChange={(e) => setApiUrl(e.target.value)}
-              placeholder="https://api.unstructuredapp.io/general/v0/general"
-              className="w-full rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2.5 text-sm text-slate-100 outline-none ring-indigo-500 placeholder:text-slate-500 focus:ring-2"
-              dir="ltr"
-            />
-            <p className="mt-1 text-xs text-slate-400">
-              اتركه فارغًا لاستخدام نقطة النهاية الافتراضية العامة، أو ضع رابط حساب Unstructured
-              Transform الخاص بك.
-            </p>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-sm font-semibold text-slate-200">
+                {provider === "mistral" ? "مفتاح Mistral API" : "مفتاح Unstructured API"}
+              </label>
+              <input
+                type="password"
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                placeholder="أدخل مفتاح الـ API الخاص بك"
+                className="w-full rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2.5 text-sm text-slate-100 outline-none ring-indigo-500 placeholder:text-slate-500 focus:ring-2"
+                dir="ltr"
+              />
+              <p className="mt-1 text-xs text-slate-400">
+                يُحفظ محليًا في متصفحك فقط.{" "}
+                {provider === "mistral" ? (
+                  <a href="https://console.mistral.ai/" target="_blank" rel="noreferrer" className="text-orange-400 hover:underline">
+                    احصل على مفتاح Mistral
+                  </a>
+                ) : (
+                  <a href="https://platform.unstructured.io/" target="_blank" rel="noreferrer" className="text-indigo-400 hover:underline">
+                    احصل على مفتاح Unstructured
+                  </a>
+                )}
+              </p>
+            </div>
+            {provider === "unstructured" && (
+              <div>
+                <label className="mb-1 block text-sm font-semibold text-slate-200">
+                  رابط API (اختياري)
+                </label>
+                <input
+                  type="text"
+                  value={apiUrl}
+                  onChange={(e) => setApiUrl(e.target.value)}
+                  placeholder="https://api.unstructuredapp.io/general/v0/general"
+                  className="w-full rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2.5 text-sm text-slate-100 outline-none ring-indigo-500 placeholder:text-slate-500 focus:ring-2"
+                  dir="ltr"
+                />
+                <p className="mt-1 text-xs text-slate-400">
+                  اتركه فارغًا لاستخدام نقطة النهاية الافتراضية.
+                </p>
+              </div>
+            )}
+            {provider === "mistral" && (
+              <div className="flex items-center justify-center rounded-xl border border-orange-500/20 bg-orange-500/5 p-4">
+                <p className="text-center text-sm text-orange-300">
+                  🔥 Mistral OCR يدعم PDF والصور<br/>
+                  <span className="text-xs text-slate-400">يُرجع Markdown مباشرة</span>
+                </p>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -369,14 +446,22 @@ export default function ExtractorApp({
               >
                 <span className="text-3xl">📎</span>
                 {file ? (
-                  <span className="font-semibold text-slate-100">{file.name}</span>
+                  <div className="text-center">
+                    <span className="font-semibold text-slate-100">{file.name}</span>
+                    <span className="mt-1 block text-xs text-slate-400">
+                      {(file.size / (1024 * 1024)).toFixed(2)} ميجابايت
+                      {file.size > MAX_FILE_SIZE && (
+                        <span className="text-rose-400"> (أكبر من الحد المسموح!)</span>
+                      )}
+                    </span>
+                  </div>
                 ) : (
                   <>
                     <span className="font-semibold text-slate-200">
                       اسحب وأفلت ملفًا هنا أو اضغط للاختيار
                     </span>
                     <span className="text-xs text-slate-400">
-                      PDF, DOCX, PPTX, XLSX, HTML, صور، وأكثر من 60 صيغة أخرى
+                      PDF, DOCX, PPTX, XLSX, HTML, صور (الحد الأقصى: 4 ميجابايت)
                     </span>
                   </>
                 )}
@@ -403,59 +488,80 @@ export default function ExtractorApp({
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-300">
-                  استراتيجية التحليل
-                </label>
-                <select
-                  value={strategy}
-                  onChange={(e) => setStrategy(e.target.value)}
-                  className="w-full rounded-lg border border-white/10 bg-slate-950/60 px-2.5 py-2 text-sm text-slate-100 outline-none focus:ring-2 focus:ring-indigo-500"
-                >
-                  {STRATEGIES.map((s) => (
-                    <option key={s.value} value={s.value}>
-                      {s.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-300">
-                  استراتيجية التقسيم
-                </label>
-                <select
-                  value={chunkingStrategy}
-                  onChange={(e) => setChunkingStrategy(e.target.value)}
-                  className="w-full rounded-lg border border-white/10 bg-slate-950/60 px-2.5 py-2 text-sm text-slate-100 outline-none focus:ring-2 focus:ring-indigo-500"
-                >
-                  {CHUNKING_STRATEGIES.map((s) => (
-                    <option key={s.value} value={s.value}>
-                      {s.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
+            {/* Show Unstructured-specific options only when using Unstructured */}
+            {provider === "unstructured" && (
+              <>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-300">
+                      استراتيجية التحليل
+                    </label>
+                    <select
+                      value={strategy}
+                      onChange={(e) => setStrategy(e.target.value)}
+                      className="w-full rounded-lg border border-white/10 bg-slate-950/60 px-2.5 py-2 text-sm text-slate-100 outline-none focus:ring-2 focus:ring-indigo-500"
+                    >
+                      {STRATEGIES.map((s) => (
+                        <option key={s.value} value={s.value}>
+                          {s.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-300">
+                      استراتيجية التقسيم
+                    </label>
+                    <select
+                      value={chunkingStrategy}
+                      onChange={(e) => setChunkingStrategy(e.target.value)}
+                      className="w-full rounded-lg border border-white/10 bg-slate-950/60 px-2.5 py-2 text-sm text-slate-100 outline-none focus:ring-2 focus:ring-indigo-500"
+                    >
+                      {CHUNKING_STRATEGIES.map((s) => (
+                        <option key={s.value} value={s.value}>
+                          {s.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
 
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-300">
-                لغات المستند (اختياري، مفصولة بفواصل)
-              </label>
-              <input
-                type="text"
-                value={languages}
-                onChange={(e) => setLanguages(e.target.value)}
-                placeholder="ara,eng"
-                className="w-full rounded-lg border border-white/10 bg-slate-950/60 px-2.5 py-2 text-sm text-slate-100 outline-none focus:ring-2 focus:ring-indigo-500"
-                dir="ltr"
-              />
-            </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-300">
+                    لغات المستند (اختياري، مفصولة بفواصل)
+                  </label>
+                  <input
+                    type="text"
+                    value={languages}
+                    onChange={(e) => setLanguages(e.target.value)}
+                    placeholder="ara,eng"
+                    className="w-full rounded-lg border border-white/10 bg-slate-950/60 px-2.5 py-2 text-sm text-slate-100 outline-none focus:ring-2 focus:ring-indigo-500"
+                    dir="ltr"
+                  />
+                </div>
+              </>
+            )}
+
+            {/* Show Mistral info when using Mistral */}
+            {provider === "mistral" && (
+              <div className="rounded-xl border border-orange-500/20 bg-orange-500/5 p-3 text-center">
+                <p className="text-sm text-orange-300">
+                  🔥 استخدام Mistral Document AI OCR
+                </p>
+                <p className="mt-1 text-xs text-slate-400">
+                  يدعم PDF والصور • يُرجع Markdown مباشرة • 40+ لغة
+                </p>
+              </div>
+            )}
 
             <button
               type="submit"
               disabled={loading || !isFormValid}
-              className="mt-1 flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-bold text-white shadow-lg shadow-indigo-900/40 transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
+              className={`mt-1 flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-bold text-white shadow-lg transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                provider === "mistral"
+                  ? "bg-orange-600 shadow-orange-900/40 hover:bg-orange-500"
+                  : "bg-indigo-600 shadow-indigo-900/40 hover:bg-indigo-500"
+              }`}
             >
               {loading ? (
                 <>
@@ -463,7 +569,10 @@ export default function ExtractorApp({
                   جارٍ الاستخراج...
                 </>
               ) : (
-                <>🚀 استخراج البيانات</>
+                <>
+                  {provider === "mistral" ? "🔥" : "🚀"} استخراج البيانات
+                  {provider === "mistral" && <span className="text-xs opacity-75">(Mistral)</span>}
+                </>
               )}
             </button>
 

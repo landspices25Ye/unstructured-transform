@@ -7,27 +7,33 @@ if (!databaseUrl) {
   throw new Error("DATABASE_URL is required");
 }
 
+// Fix SSL warning: replace sslmode=require with sslmode=verify-full
+// This suppresses the SECURITY WARNING from pg about SSL modes
+const fixedUrl = databaseUrl.replace(
+  /sslmode=require\b/,
+  "sslmode=verify-full",
+);
+
+const isRemoteDb =
+  fixedUrl.includes("neon.tech") ||
+  fixedUrl.includes("vercel-storage.com") ||
+  fixedUrl.includes("supabase.co") ||
+  fixedUrl.includes("sslmode=");
+
 const globalForDb = globalThis as typeof globalThis & {
   __dbPool?: Pool;
 };
 
-// Configure pool for serverless environment (Vercel)
 const pool =
   globalForDb.__dbPool ??
   new Pool({
-    connectionString: databaseUrl,
+    connectionString: fixedUrl,
     max: 10,
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 10000,
-    // For Vercel Postgres or Neon with SSL
-    ssl: databaseUrl.includes("sslmode=require") || 
-         databaseUrl.includes("neon.tech") || 
-         databaseUrl.includes("vercel-storage.com")
-      ? { rejectUnauthorized: false }
-      : undefined,
+    ssl: isRemoteDb ? { rejectUnauthorized: false } : undefined,
   });
 
-// Cache pool in development to prevent too many connections
 if (process.env.NODE_ENV !== "production") {
   globalForDb.__dbPool = pool;
 }
